@@ -316,7 +316,7 @@ install_gitleaks_binary() {
 }
 
 # ------------------------------------------------------- 5. CLI packages
-PKGS="neovim tmux git ripgrep fd fzf lazygit tree-sitter-cli zsh zoxide bat stow gitleaks"
+PKGS="neovim tmux git ripgrep fd fzf lazygit tree-sitter-cli zsh zoxide bat stow gitleaks starship"
 FAILED=""
 
 if [ "$USE_BREW" = 1 ]; then
@@ -393,6 +393,18 @@ else
   else
     warn "Unknown package manager — install manually: $PKGS"
     FAILED="$FAILED $PKGS"
+  fi
+fi
+
+# ----------------------------------- 5b. Starship prompt (fallback installer)
+if ! command -v starship >/dev/null 2>&1; then
+  log "Installing Starship prompt"
+  mkdir -p "$HOME/.local/bin"
+  if curl $CURL_OPTS https://starship.rs/install.sh | sh -s -- -y --bin-dir "$HOME/.local/bin"; then
+    ok "Starship installed to $HOME/.local/bin"
+  else
+    warn "Starship install failed — install manually: https://starship.rs"
+    FAILED="$FAILED starship"
   fi
 fi
 
@@ -586,6 +598,18 @@ if [ -f "$ZSHRC_SRC" ]; then
   ok "Linked ~/.zshrc -> $ZSHRC_SRC"
   [ "$(basename "${SHELL:-}")" = zsh ] || \
     warn "Default shell is not zsh — run: chsh -s \"$(command -v zsh)\" (then log out/in)"
+fi
+
+STARSHIP_SRC="$NVIM_DIR/starship.toml"
+if [ -f "$STARSHIP_SRC" ]; then
+  mkdir -p "$HOME/.config"
+  if [ -e "$HOME/.config/starship.toml" ] && [ ! -L "$HOME/.config/starship.toml" ]; then
+    backup="$HOME/.config/starship.toml.bak.$(date +%Y%m%d-%H%M%S)"
+    log "Existing starship.toml found — backing up to $backup"
+    mv "$HOME/.config/starship.toml" "$backup"
+  fi
+  ln -sf "$STARSHIP_SRC" "$HOME/.config/starship.toml"
+  ok "Linked ~/.config/starship.toml -> $STARSHIP_SRC"
 fi
 
 # Git defaults + SSH commit signing ("Verified" badge on GitHub)

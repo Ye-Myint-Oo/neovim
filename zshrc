@@ -3,11 +3,6 @@
 #  Zinit-based Zsh setup (replaces Oh My Zsh).
 # ============================================================================
 
-# Powerlevel10k instant prompt. Keep near the top of the file.
-if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
-  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
-fi
-
 # --------------------------------------------------------------- environment
 # Homebrew (macOS / Linuxbrew)
 if [[ -x /opt/homebrew/bin/brew ]]; then
@@ -27,12 +22,6 @@ if [ ! -d "$ZINIT_HOME" ]; then
   git clone https://github.com/zdharma-continuum/zinit.git "$ZINIT_HOME"
 fi
 source "${ZINIT_HOME}/zinit.zsh"
-
-# --------------------------------------------------------------- prompt
-# Powerlevel10k (config in ~/.p10k.zsh). To use Starship instead, comment the
-# two lines below and uncomment: eval "$(starship init zsh)"
-zinit ice depth=1
-zinit light romkatv/powerlevel10k
 
 # --------------------------------------------------------- core plugins
 zinit light zsh-users/zsh-completions
@@ -55,8 +44,11 @@ if command -v zoxide >/dev/null 2>&1; then
   eval "$(zoxide init zsh)"
 fi
 
-# ------------------------------------------------------------ prompt config
-[[ ! -f ~/.p10k.zsh ]] || source ~/.p10k.zsh
+# ------------------------------------------------------------------ prompt
+# Starship (config in ~/.config/starship.toml, installed by install.sh)
+if command -v starship >/dev/null 2>&1; then
+  eval "$(starship init zsh)"
+fi
 
 # -------------------------------------------------------------------- nvm
 export NVM_DIR="$HOME/.nvm"
