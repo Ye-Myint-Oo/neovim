@@ -36,6 +36,15 @@ ok()   { printf '%s  ok%s %s\n' "$GR" "$R" "$*"; }
 warn() { printf '%swarn%s %s\n' "$YE" "$R" "$*" >&2; }
 die()  { printf '%s err%s %s\n' "$RD" "$R" "$*" >&2; exit 1; }
 
+# run privileged commands as root directly (containers) or via sudo
+if [ "$(id -u)" -eq 0 ]; then
+  SUDO=""
+elif command -v sudo >/dev/null 2>&1; then
+  SUDO="sudo"
+else
+  SUDO=""
+fi
+
 # append a line to a file unless already present (idempotent)
 add_line() { # file line
   [ -f "$1" ] || : > "$1"
@@ -129,11 +138,11 @@ ensure_prereqs() {
       xcode-select --install || true
       die "Re-run this installer once CLT finishes installing."
     fi
-  elif   command -v apt-get >/dev/null 2>&1; then sudo apt-get update -y && sudo apt-get install -y $missing
-  elif   command -v dnf     >/dev/null 2>&1; then sudo dnf install -y $missing
-  elif   command -v yum     >/dev/null 2>&1; then sudo yum install -y $missing
-  elif   command -v pacman  >/dev/null 2>&1; then sudo pacman -Sy --noconfirm $missing
-  elif   command -v apk     >/dev/null 2>&1; then sudo apk add $missing
+  elif   command -v apt-get >/dev/null 2>&1; then $SUDO apt-get update -y && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y $missing
+  elif   command -v dnf     >/dev/null 2>&1; then $SUDO dnf install -y $missing
+  elif   command -v yum     >/dev/null 2>&1; then $SUDO yum install -y $missing
+  elif   command -v pacman  >/dev/null 2>&1; then $SUDO pacman -Sy --noconfirm $missing
+  elif   command -v apk     >/dev/null 2>&1; then $SUDO apk add --no-cache $missing
   else die "No supported package manager to install:$missing"
   fi
   ok "prerequisites installed"
@@ -221,7 +230,7 @@ if [ "$OS" = macos ] && [ "$USE_BREW" = 1 ]; then
     ok "$BREW_BASH already in /etc/shells"
   else
     log "Adding $BREW_BASH to /etc/shells (sudo password required)"
-    printf '%s\n' "$BREW_BASH" | sudo tee -a /etc/shells >/dev/null
+    printf '%s\n' "$BREW_BASH" | $SUDO tee -a /etc/shells >/dev/null
     ok "Added to /etc/shells"
   fi
 
@@ -236,19 +245,31 @@ if [ "$OS" = macos ] && [ "$USE_BREW" = 1 ]; then
 fi
 
 # -------------------------------------- binary installers (Linux fallback)
+github_latest_tag() { # repo -> version without leading v (portable, no grep -P)
+  curl -fsSL "https://api.github.com/repos/$1/releases/latest" \
+    | sed -nE 's/.*"tag_name": *"v?([^"]+)".*/\1/p' | head -n1
+}
+
 install_lazygit_binary() {
   if command -v lazygit >/dev/null 2>&1; then ok "lazygit present"; return 0; fi
   log "Installing lazygit from GitHub release"
   local v a t
-  a="$(uname -m)"; [ "$a" = aarch64 ] && a=arm64
-  v="$(curl -fsSL https://api.github.com/repos/jesseduffield/lazygit/releases/latest \
-       | grep -Po '"tag_name": *"v\K[^"]*' || true)"
+  case "$ARCH" in
+    x86_64|amd64)  a=x86_64 ;;
+    aarch64|arm64) a=arm64 ;;
+    *) warn "unsupported arch for lazygit: $ARCH"; return 1 ;;
+  esac
+  v="$(github_latest_tag jesseduffield/lazygit || true)"
   [ -n "$v" ] || { warn "could not resolve lazygit version"; return 1; }
   t="$(mktemp -d)"
-  curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v${v}/lazygit_${v}_Linux_${a}.tar.gz" \
-    -o "$t/lg.tgz" || { rm -rf "$t"; return 1; }
+  if ! curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v${v}/lazygit_${v}_linux_${a}.tar.gz" \
+        -o "$t/lg.tgz" 2>/dev/null; then
+    # older releases used capitalised Linux_<arch>
+    curl -fsSL "https://github.com/jesseduffield/lazygit/releases/download/v${v}/lazygit_${v}_Linux_${a}.tar.gz" \
+      -o "$t/lg.tgz" || { rm -rf "$t"; return 1; }
+  fi
   tar -xzf "$t/lg.tgz" -C "$t" lazygit || { rm -rf "$t"; return 1; }
-  sudo install -m 0755 "$t/lazygit" /usr/local/bin/lazygit && ok "lazygit $v"
+  $SUDO install -m 0755 "$t/lazygit" /usr/local/bin/lazygit && ok "lazygit $v"
   rm -rf "$t"
 }
 
@@ -256,14 +277,18 @@ install_treesitter_binary() {
   if command -v tree-sitter >/dev/null 2>&1; then ok "tree-sitter present"; return 0; fi
   log "Installing tree-sitter-cli from GitHub release"
   local a t
-  a=x86_64; [ "$ARCH" = aarch64 ] && a=arm64
+  case "$ARCH" in
+    x86_64|amd64)  a=x64 ;;
+    aarch64|arm64) a=arm64 ;;
+    *) warn "unsupported arch for tree-sitter-cli: $ARCH"; return 1 ;;
+  esac
   command -v unzip >/dev/null 2>&1 || { warn "unzip missing; skipping tree-sitter-cli"; return 1; }
   t="$(mktemp -d)"
   curl -fsSL "https://github.com/tree-sitter/tree-sitter/releases/latest/download/tree-sitter-cli-linux-${a}.zip" \
     -o "$t/ts.zip" || { rm -rf "$t"; return 1; }
   unzip -q -o "$t/ts.zip" -d "$t" || { rm -rf "$t"; return 1; }
   chmod +x "$t/tree-sitter"
-  sudo install -m 0755 "$t/tree-sitter" /usr/local/bin/tree-sitter && ok "tree-sitter-cli"
+  $SUDO install -m 0755 "$t/tree-sitter" /usr/local/bin/tree-sitter && ok "tree-sitter-cli"
   rm -rf "$t"
 }
 
@@ -276,13 +301,12 @@ install_gitleaks_binary() {
     aarch64|arm64) a=arm64 ;;
     *) warn "unsupported arch for gitleaks: $ARCH"; return 1 ;;
   esac
-  v="$(curl -fsSL https://api.github.com/repos/gitleaks/gitleaks/releases/latest \
-       | grep -Po '"tag_name": *"v\K[^"]*' || true)"
+  v="$(github_latest_tag gitleaks/gitleaks || true)"
   [ -n "$v" ] || { warn "could not resolve gitleaks version"; return 1; }
   t="$(mktemp -d)"
   if curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_${a}.tar.gz" -o "$t/g.tgz" \
      && tar -xzf "$t/g.tgz" -C "$t" gitleaks; then
-    sudo install -m 0755 "$t/gitleaks" /usr/local/bin/gitleaks && ok "gitleaks $v"
+    $SUDO install -m 0755 "$t/gitleaks" /usr/local/bin/gitleaks && ok "gitleaks $v"
   else
     warn "gitleaks download failed"
     rm -rf "$t"
@@ -305,9 +329,30 @@ if [ "$USE_BREW" = 1 ]; then
   done
 else
   log "Installing packages via native package manager"
+  # Install one package at a time so one unavailable package doesn't abort all.
+  native_install() { # pm pkg...
+    local pm="$1" p
+    shift
+    for p in "$@"; do
+      if case "$pm" in
+        apt)    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y "$p" >/dev/null 2>&1 ;;
+        dnf)    $SUDO dnf install -y "$p" >/dev/null 2>&1 ;;
+        yum)    $SUDO yum install -y "$p" >/dev/null 2>&1 ;;
+        pacman) $SUDO pacman -S --noconfirm --needed "$p" >/dev/null 2>&1 ;;
+        apk)    $SUDO apk add --no-cache "$p" >/dev/null 2>&1 ;;
+        *)      false ;;
+      esac; then
+        ok "$p"
+      else
+        warn "$p failed via $pm"
+        FAILED="$FAILED $p"
+      fi
+    done
+  }
+
   if command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update -y >/dev/null 2>&1 || warn "apt-get update failed (TLS trust?)"
-    sudo apt-get install -y build-essential unzip neovim tmux git ripgrep fd-find fzf zsh zoxide bat stow || true
+    $SUDO apt-get update -y >/dev/null 2>&1 || warn "apt-get update failed (TLS trust?)"
+    native_install apt build-essential unzip neovim tmux git ripgrep fd-find fzf zsh zoxide bat stow
     # Debian/Ubuntu ship the fd binary as `fdfind` and bat as `batcat`
     mkdir -p "$HOME/.local/bin"
     if command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then
@@ -319,17 +364,31 @@ else
       ln -sf "$(command -v batcat)" "$HOME/.local/bin/bat"
       ok "batcat -> ~/.local/bin/bat"
     fi
-    command -v lazygit >/dev/null 2>&1 || sudo apt-get install -y lazygit >/dev/null 2>&1 || true
+    command -v lazygit >/dev/null 2>&1 || $SUDO apt-get install -y lazygit >/dev/null 2>&1 || true
     install_lazygit_binary    || FAILED="$FAILED lazygit"
     install_treesitter_binary || FAILED="$FAILED tree-sitter-cli"
     install_gitleaks_binary   || FAILED="$FAILED gitleaks"
   elif command -v dnf >/dev/null 2>&1; then
-    sudo dnf install -y gcc gcc-c++ make unzip neovim tmux git ripgrep fd fzf zsh zoxide bat stow || true
+    native_install dnf gcc gcc-c++ make unzip neovim tmux git ripgrep fd-find fzf zsh zoxide bat stow
+    install_lazygit_binary    || FAILED="$FAILED lazygit"
+    install_treesitter_binary || FAILED="$FAILED tree-sitter-cli"
+    install_gitleaks_binary   || FAILED="$FAILED gitleaks"
+  elif command -v yum >/dev/null 2>&1; then
+    native_install yum gcc gcc-c++ make unzip neovim tmux git ripgrep fd-find fzf zsh zoxide bat stow
     install_lazygit_binary    || FAILED="$FAILED lazygit"
     install_treesitter_binary || FAILED="$FAILED tree-sitter-cli"
     install_gitleaks_binary   || FAILED="$FAILED gitleaks"
   elif command -v pacman >/dev/null 2>&1; then
-    sudo pacman -Sy --noconfirm unzip neovim tmux git ripgrep fd fzf lazygit tree-sitter-cli zsh zoxide bat stow || true
+    $SUDO pacman -Sy --noconfirm >/dev/null 2>&1 || true
+    native_install pacman base-devel unzip neovim tmux git ripgrep fd fzf lazygit tree-sitter-cli zsh zoxide bat stow
+    install_lazygit_binary    || FAILED="$FAILED lazygit"
+    install_treesitter_binary || FAILED="$FAILED tree-sitter-cli"
+    install_gitleaks_binary   || FAILED="$FAILED gitleaks"
+  elif command -v apk >/dev/null 2>&1; then
+    $SUDO apk update >/dev/null 2>&1 || true
+    native_install apk bash build-base unzip neovim tmux git curl ripgrep fd fzf zsh zoxide bat stow lazygit tree-sitter-cli gitleaks
+    install_lazygit_binary    || FAILED="$FAILED lazygit"
+    install_treesitter_binary || FAILED="$FAILED tree-sitter-cli"
     install_gitleaks_binary   || FAILED="$FAILED gitleaks"
   else
     warn "Unknown package manager — install manually: $PKGS"
@@ -367,14 +426,22 @@ ensure_neovim() {
   dir="$HOME/.local/opt/nvim"
   tmp="$(mktemp -d)"
   : > "$tmp/n.tgz"
-  for asset in nvim-linux-x86_64.tar.gz nvim-linux64.tar.gz; do
+  if [ "$OS" = macos ]; then
     case "$ARCH" in
-      aarch64|arm64) asset="${asset/x86_64/arm64}" ;;
+      arm64|aarch64) asset="nvim-macos-arm64.tar.gz" ;;
+      *)             asset="nvim-macos-x86_64.tar.gz" ;;
     esac
-    if curl -fL "https://github.com/neovim/neovim/releases/latest/download/$asset" -o "$tmp/n.tgz" 2>/dev/null; then
-      break
-    fi
-  done
+    curl -fL "https://github.com/neovim/neovim/releases/latest/download/$asset" -o "$tmp/n.tgz" 2>/dev/null || true
+  else
+    for asset in nvim-linux-x86_64.tar.gz nvim-linux64.tar.gz; do
+      case "$ARCH" in
+        aarch64|arm64) asset="${asset/x86_64/arm64}" ;;
+      esac
+      if curl -fL "https://github.com/neovim/neovim/releases/latest/download/$asset" -o "$tmp/n.tgz" 2>/dev/null; then
+        break
+      fi
+    done
+  fi
   [ -s "$tmp/n.tgz" ] || { rm -rf "$tmp"; die "Neovim tarball download failed"; }
   tar -xzf "$tmp/n.tgz" -C "$tmp"
   root="$(find "$tmp" -maxdepth 1 -type d -name 'nvim-*' | head -n1)"
@@ -394,8 +461,10 @@ ensure_neovim() {
 
   ok "Neovim $(nvim_ver) installed to $dir"
 
-  add_line "$( [ "${SHELL##*/}" = zsh ] && printf '%s' "$HOME/.zshrc" || printf '%s' "$HOME/.bashrc" )" \
-    'export PATH="$HOME/.local/bin:$PATH"'
+  # zsh gets ~/.local/bin from the repo zshrc; only patch bash here
+  if [ "${SHELL##*/}" != zsh ]; then
+    add_line "$HOME/.bashrc" 'export PATH="$HOME/.local/bin:$PATH"'
+  fi
 }
 ensure_neovim
 
@@ -434,7 +503,7 @@ if [ "$IS_WSL" = 1 ]; then
     if curl -fsSL https://github.com/equalsraf/win32yank/releases/latest/download/win32yank-x64.zip -o "$t/w.zip" \
        && unzip -q -o "$t/w.zip" -d "$t"; then
       chmod +x "$t/win32yank.exe"
-      sudo install -m 0755 "$t/win32yank.exe" /usr/local/bin/win32yank.exe && ok "win32yank"
+      $SUDO install -m 0755 "$t/win32yank.exe" /usr/local/bin/win32yank.exe && ok "win32yank"
     else
       warn "win32yank download failed — clipboard will not reach Windows"
     fi
@@ -501,7 +570,7 @@ if command -v tmux >/dev/null 2>&1 && [ -n "$TMUX_SRC" ]; then
   fi
   if [ -x "$HOME/.tmux/plugins/tpm/bin/install_plugins" ]; then
     "$HOME/.tmux/plugins/tpm/bin/install_plugins" >/dev/null 2>&1 \
-      && ok "tmux plugins installed" || warn "tmux plugins: run 'C-a I' inside tmux"
+      && ok "tmux plugins installed" || warn "tmux plugins: run prefix + I inside tmux"
   fi
 fi
 
