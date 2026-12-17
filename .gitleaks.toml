@@ -1,0 +1,5 @@
+title = "gitleaks config"
+
+# Extend gitleaks' built-in ruleset (API keys, tokens, private keys, etc.)
+[extend]
+useDefault = true

@@ -177,7 +177,8 @@ if [ "$OS" = macos ]; then
     eval "$("$BREW_BIN" shellenv)"
     brew_line="eval \"\$($BREW_BIN shellenv)\""
     case "${SHELL##*/}" in
-      zsh)  add_line "$HOME/.zprofile" "$brew_line"; add_line "$HOME/.zshrc" "$brew_line" ;;
+      # zshrc (linked from this repo) already runs brew shellenv; only touch .zprofile
+      zsh)  add_line "$HOME/.zprofile" "$brew_line" ;;
       bash) add_line "$HOME/.bash_profile" "$brew_line"; add_line "$HOME/.bashrc" "$brew_line" ;;
       *)    add_line "$HOME/.profile" "$brew_line" ;;
     esac
@@ -266,8 +267,32 @@ install_treesitter_binary() {
   rm -rf "$t"
 }
 
+install_gitleaks_binary() {
+  if command -v gitleaks >/dev/null 2>&1; then ok "gitleaks present"; return 0; fi
+  log "Installing gitleaks from GitHub release"
+  local a t v
+  case "$ARCH" in
+    x86_64|amd64)  a=x64 ;;
+    aarch64|arm64) a=arm64 ;;
+    *) warn "unsupported arch for gitleaks: $ARCH"; return 1 ;;
+  esac
+  v="$(curl -fsSL https://api.github.com/repos/gitleaks/gitleaks/releases/latest \
+       | grep -Po '"tag_name": *"v\K[^"]*' || true)"
+  [ -n "$v" ] || { warn "could not resolve gitleaks version"; return 1; }
+  t="$(mktemp -d)"
+  if curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_${a}.tar.gz" -o "$t/g.tgz" \
+     && tar -xzf "$t/g.tgz" -C "$t" gitleaks; then
+    sudo install -m 0755 "$t/gitleaks" /usr/local/bin/gitleaks && ok "gitleaks $v"
+  else
+    warn "gitleaks download failed"
+    rm -rf "$t"
+    return 1
+  fi
+  rm -rf "$t"
+}
+
 # ------------------------------------------------------- 5. CLI packages
-PKGS="neovim tmux git ripgrep fd fzf lazygit tree-sitter-cli"
+PKGS="neovim tmux git ripgrep fd fzf lazygit tree-sitter-cli zsh zoxide bat stow gitleaks"
 FAILED=""
 
 if [ "$USE_BREW" = 1 ]; then
@@ -282,23 +307,30 @@ else
   log "Installing packages via native package manager"
   if command -v apt-get >/dev/null 2>&1; then
     sudo apt-get update -y >/dev/null 2>&1 || warn "apt-get update failed (TLS trust?)"
-    sudo apt-get install -y build-essential unzip neovim tmux git ripgrep fd-find fzf || true
-    # Debian/Ubuntu ship the fd binary as `fdfind`
+    sudo apt-get install -y build-essential unzip neovim tmux git ripgrep fd-find fzf zsh zoxide bat stow || true
+    # Debian/Ubuntu ship the fd binary as `fdfind` and bat as `batcat`
+    mkdir -p "$HOME/.local/bin"
     if command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then
-      mkdir -p "$HOME/.local/bin"
       ln -sf "$(command -v fdfind)" "$HOME/.local/bin/fd"
       add_line "$HOME/.bashrc" 'export PATH="$HOME/.local/bin:$PATH"'
       ok "fdfind -> ~/.local/bin/fd"
     fi
+    if command -v batcat >/dev/null 2>&1 && ! command -v bat >/dev/null 2>&1; then
+      ln -sf "$(command -v batcat)" "$HOME/.local/bin/bat"
+      ok "batcat -> ~/.local/bin/bat"
+    fi
     command -v lazygit >/dev/null 2>&1 || sudo apt-get install -y lazygit >/dev/null 2>&1 || true
     install_lazygit_binary    || FAILED="$FAILED lazygit"
     install_treesitter_binary || FAILED="$FAILED tree-sitter-cli"
+    install_gitleaks_binary   || FAILED="$FAILED gitleaks"
   elif command -v dnf >/dev/null 2>&1; then
-    sudo dnf install -y gcc gcc-c++ make unzip neovim tmux git ripgrep fd fzf || true
+    sudo dnf install -y gcc gcc-c++ make unzip neovim tmux git ripgrep fd fzf zsh zoxide bat stow || true
     install_lazygit_binary    || FAILED="$FAILED lazygit"
     install_treesitter_binary || FAILED="$FAILED tree-sitter-cli"
+    install_gitleaks_binary   || FAILED="$FAILED gitleaks"
   elif command -v pacman >/dev/null 2>&1; then
-    sudo pacman -Sy --noconfirm unzip neovim tmux git ripgrep fd fzf lazygit tree-sitter-cli || true
+    sudo pacman -Sy --noconfirm unzip neovim tmux git ripgrep fd fzf lazygit tree-sitter-cli zsh zoxide bat stow || true
+    install_gitleaks_binary   || FAILED="$FAILED gitleaks"
   else
     warn "Unknown package manager — install manually: $PKGS"
     FAILED="$FAILED $PKGS"
@@ -388,6 +420,12 @@ else
   ok "Removed .git"
 fi
 
+# Enable tracked pre-commit secret detection (gitleaks) for this repo
+if [ -d "$NVIM_DIR/.git" ]; then
+  git -C "$NVIM_DIR" config core.hooksPath .githooks || true
+  ok "Secret detection pre-commit hook enabled (gitleaks)"
+fi
+
 # ------------------------------------ 8. WSL clipboard bridge (WSL2 only)
 if [ "$IS_WSL" = 1 ]; then
   if ! command -v win32yank >/dev/null 2>&1 && ! command -v win32yank.exe >/dev/null 2>&1; then
@@ -440,7 +478,13 @@ TMUX_SRC=""
 [ -f "$NVIM_DIR/tmux/tmux.conf" ] && TMUX_SRC="$NVIM_DIR/tmux/tmux.conf"
 if [ -n "$TMUX_SRC" ]; then
   mkdir -p "$HOME/.config/tmux"
+  if [ -e "$HOME/.tmux.conf" ] && [ ! -L "$HOME/.tmux.conf" ]; then
+    backup="$HOME/.tmux.conf.bak.$(date +%Y%m%d-%H%M%S)"
+    log "Existing ~/.tmux.conf found — backing up to $backup"
+    mv "$HOME/.tmux.conf" "$backup"
+  fi
   ln -sf "$TMUX_SRC" "$HOME/.config/tmux/tmux.conf"
+  ln -sf "$TMUX_SRC" "$HOME/.tmux.conf" # tmux prefers ~/.tmux.conf over the XDG path
   ok "Linked tmux config -> $TMUX_SRC"
 else
   warn "No tmux.conf in repo (add one at the repo root to have it linked)"
@@ -458,6 +502,35 @@ if command -v tmux >/dev/null 2>&1 && [ -n "$TMUX_SRC" ]; then
   if [ -x "$HOME/.tmux/plugins/tpm/bin/install_plugins" ]; then
     "$HOME/.tmux/plugins/tpm/bin/install_plugins" >/dev/null 2>&1 \
       && ok "tmux plugins installed" || warn "tmux plugins: run 'C-a I' inside tmux"
+  fi
+fi
+
+# ------------------------------------------- 9c. zsh config & git settings
+ZSHRC_SRC="$NVIM_DIR/zshrc"
+if [ -f "$ZSHRC_SRC" ]; then
+  if [ -e "$HOME/.zshrc" ] && [ ! -L "$HOME/.zshrc" ]; then
+    backup="$HOME/.zshrc.bak.$(date +%Y%m%d-%H%M%S)"
+    log "Existing ~/.zshrc found — backing up to $backup"
+    mv "$HOME/.zshrc" "$backup"
+  fi
+  ln -sf "$ZSHRC_SRC" "$HOME/.zshrc"
+  ok "Linked ~/.zshrc -> $ZSHRC_SRC"
+  [ "$(basename "${SHELL:-}")" = zsh ] || \
+    warn "Default shell is not zsh — run: chsh -s \"$(command -v zsh)\" (then log out/in)"
+fi
+
+# Git defaults + SSH commit signing ("Verified" badge on GitHub)
+if command -v git >/dev/null 2>&1; then
+  git config --global init.defaultBranch main || true
+  if [ -f "$HOME/.ssh/id_ed25519.pub" ]; then
+    git config --global gpg.format ssh
+    git config --global user.signingkey "$HOME/.ssh/id_ed25519.pub"
+    git config --global commit.gpgsign true
+    git config --global tag.gpgsign true
+    ok "Git defaults + SSH commit signing configured"
+    ok "Add ~/.ssh/id_ed25519.pub as a signing key in GitHub Settings → SSH and GPG keys"
+  else
+    warn "No ~/.ssh/id_ed25519.pub — skipping git SSH signing config"
   fi
 fi
 
@@ -482,9 +555,10 @@ cat <<'EOF'
 
 Next steps:
   1. Open a NEW terminal (so PATH / brew changes apply)
-  2. tmux          # start tmux; press C-a I if plugins are missing
-  3. nvim          # LazyVim finishes installing plugins on first launch
-  4. :LazyHealth   # verify everything is wired up
+  2. chsh -s "$(command -v zsh)"   # if not already using zsh, then log out/in
+  3. tmux          # start tmux (default prefix C-b); press prefix + I if plugins are missing
+  4. nvim          # LazyVim finishes installing plugins on first launch
+  5. :LazyHealth   # verify everything is wired up
 
 Update later:
   git -C ~/.config/nvim pull && nvim --headless "+Lazy! sync" +qa
