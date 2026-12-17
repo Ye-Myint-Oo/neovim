@@ -13,7 +13,6 @@
 #   INSTALL_SH_URL     URL of this script (only used for piped re-exec)
 #   CURL_OPTS          extra curl flags (default -fsSL)
 #   KEEP_GIT=0         strip .git from the cloned config
-#   SET_LOGIN_SHELL=yes|no|ask   macOS brew-bash login-shell prompt
 #   ALLOW_MNT_HOME=1   permit installing with HOME under /mnt/c
 #   USE_BREW=1          force Homebrew for packages on Linux/WSL
 #   SKIP_CA_PREFLIGHT=1 skip the WSL TLS-trust check
@@ -216,31 +215,6 @@ else
   fi
   if [ "$USE_BREW" != 1 ]; then
     ok "Package source: native ($( . /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-linux}" ))"
-  fi
-fi
-
-# ------------------------------------------- 4. modern bash (macOS only)
-if [ "$OS" = macos ] && [ "$USE_BREW" = 1 ]; then
-  log "Installing modern Bash via Homebrew"
-  "$BREW_BIN" list --formula bash >/dev/null 2>&1 || "$BREW_BIN" install bash
-  BREW_BASH="$("$BREW_BIN" --prefix)/bin/bash"
-  ok "Bash: $("$BREW_BASH" --version | head -n1)"
-
-  if grep -qxF "$BREW_BASH" /etc/shells 2>/dev/null; then
-    ok "$BREW_BASH already in /etc/shells"
-  else
-    log "Adding $BREW_BASH to /etc/shells (sudo password required)"
-    printf '%s\n' "$BREW_BASH" | $SUDO tee -a /etc/shells >/dev/null
-    ok "Added to /etc/shells"
-  fi
-
-  if [ -r /dev/tty ]; then
-    if [ "${SET_LOGIN_SHELL:-ask}" = "yes" ] || \
-       { [ "${SET_LOGIN_SHELL:-ask}" = "ask" ] && \
-         printf 'Set Homebrew bash as your login shell? [y/N] ' && \
-         read -r ans < /dev/tty && [ "${ans:-n}" = y ]; }; then
-      chsh -s "$BREW_BASH" && ok "Login shell changed to $BREW_BASH"
-    fi
   fi
 fi
 
@@ -596,8 +570,43 @@ if [ -f "$ZSHRC_SRC" ]; then
   fi
   ln -sf "$ZSHRC_SRC" "$HOME/.zshrc"
   ok "Linked ~/.zshrc -> $ZSHRC_SRC"
-  [ "$(basename "${SHELL:-}")" = zsh ] || \
-    warn "Default shell is not zsh — run: chsh -s \"$(command -v zsh)\" (then log out/in)"
+fi
+
+# Make zsh the default login shell (macOS and Linux)
+ZSH_BIN="$(command -v zsh 2>/dev/null || true)"
+if [ -z "$ZSH_BIN" ]; then
+  warn "zsh not found — skipping default shell change"
+  FAILED="$FAILED zsh"
+else
+  cur_shell=""
+  if [ "$OS" = macos ]; then
+    cur_shell="$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}' || true)"
+  else
+    cur_shell="$(getent passwd "$(id -un)" 2>/dev/null | awk -F: '{print $7}' || true)"
+  fi
+  [ -n "$cur_shell" ] || cur_shell="${SHELL:-}"
+  if [ "${cur_shell##*/}" = zsh ]; then
+    ok "Default shell already zsh ($cur_shell)"
+  else
+    # ensure zsh is listed as a valid login shell
+    if ! grep -qxF "$ZSH_BIN" /etc/shells 2>/dev/null; then
+      printf '%s\n' "$ZSH_BIN" | $SUDO tee -a /etc/shells >/dev/null || true
+    fi
+    changed=0
+    if [ "$(id -u)" -eq 0 ]; then
+      chsh -s "$ZSH_BIN" "$(id -un)" >/dev/null 2>&1 && changed=1 || true
+    elif [ -n "$SUDO" ]; then
+      $SUDO chsh -s "$ZSH_BIN" "$(id -un)" >/dev/null 2>&1 && changed=1 || true
+    fi
+    if [ "$changed" != 1 ]; then
+      chsh -s "$ZSH_BIN" >/dev/null 2>&1 && changed=1 || true
+    fi
+    if [ "$changed" = 1 ]; then
+      ok "Default shell changed to $ZSH_BIN (log out/in to apply)"
+    else
+      warn "Could not change default shell automatically — run: chsh -s \"$ZSH_BIN\""
+    fi
+  fi
 fi
 
 STARSHIP_SRC="$NVIM_DIR/starship.toml"
@@ -647,11 +656,10 @@ fi
 cat <<'EOF'
 
 Next steps:
-  1. Open a NEW terminal (so PATH / brew changes apply)
-  2. chsh -s "$(command -v zsh)"   # if not already using zsh, then log out/in
-  3. tmux          # start tmux (default prefix C-b); press prefix + I if plugins are missing
-  4. nvim          # LazyVim finishes installing plugins on first launch
-  5. :LazyHealth   # verify everything is wired up
+  1. Log out and back in (or open a NEW terminal) so zsh + PATH changes apply
+  2. tmux          # start tmux (default prefix C-b); press prefix + I if plugins are missing
+  3. nvim          # LazyVim finishes installing plugins on first launch
+  4. :LazyHealth   # verify everything is wired up
 
 Update later:
   git -C ~/.config/nvim pull && nvim --headless "+Lazy! sync" +qa
