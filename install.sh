@@ -538,6 +538,11 @@ if [ -n "$TMUX_SRC" ]; then
     log "Existing ~/.tmux.conf found — backing up to $backup"
     mv "$HOME/.tmux.conf" "$backup"
   fi
+  if [ -e "$HOME/.config/tmux/tmux.conf" ] && [ ! -L "$HOME/.config/tmux/tmux.conf" ]; then
+    backup="$HOME/.config/tmux/tmux.conf.bak.$(date +%Y%m%d-%H%M%S)"
+    log "Existing ~/.config/tmux/tmux.conf found — backing up to $backup"
+    mv "$HOME/.config/tmux/tmux.conf" "$backup"
+  fi
   ln -sf "$TMUX_SRC" "$HOME/.config/tmux/tmux.conf"
   ln -sf "$TMUX_SRC" "$HOME/.tmux.conf" # tmux prefers ~/.tmux.conf over the XDG path
   ok "Linked tmux config -> $TMUX_SRC"
@@ -623,6 +628,9 @@ fi
 
 # Git defaults + SSH commit signing ("Verified" badge on GitHub)
 if command -v git >/dev/null 2>&1; then
+  if [ -f "$HOME/.gitconfig" ]; then
+    cp -p "$HOME/.gitconfig" "$HOME/.gitconfig.bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+  fi
   git config --global init.defaultBranch main || true
   if [ -f "$HOME/.ssh/id_ed25519.pub" ]; then
     git config --global gpg.format ssh
